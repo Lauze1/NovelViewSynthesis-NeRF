@@ -3,11 +3,12 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 import numpy as np
-from docutils.utils import relative_path
+import json
+from pathlib import Path
+from PIL import Image
 
 # Configuration
-DATA_DIR = "dataset/nerf_synthetic/lego"
-IMG_SIZE = 200
+DATA_DIR = "dataset/nerf_synthetic/"
 
 NEAR, FAR = 2.0, 6.0
 NUM_RAYS = 1024
@@ -19,19 +20,59 @@ LR = 5e-4
 
 
 # 1. Dataset loading
-def load_blender(data_dir, split="train", img_size=200):
-    # TODO: Read camera metadata and images.
-    # TODO: Resize images and composite RGBA onto white.
-    # TODO: Compute camera intrinsic matrix.
+def load_blender(scene="lego", split="train"):
 
-    path = Path(data_dir)
-    split_path = path / split
+    # __file__ is at project_root/src/this_file.py
+    project_root_path = Path(__file__).resolve().parent.parent
+    print(f"Found project_root at {project_root_path}.")
+
+    scene_path = project_root_path / DATA_DIR / scene
+    print(f"Found scene at {scene_path}.")
+
+    print(f'Loading split "{split}"...')
+
+    with open(scene_path / f"transforms_{split}.json") as file:
+        metadata = json.load(file)
+
+    images = []
+    poses = []
+
+    for frame in metadata["frames"]:
+        # Load image
+        img = Image.open(scene_path / (frame["file_path"] + ".png"))
+        # Transform pillow image into numpy array and normalize
+        img = np.array(img.convert("RGBA"), dtype=np.float32) / 255
+        # Make the background white:
+        # we first multiply the original RGB color based on their opacity
+        # this makes more transparent locations darker
+        # then, we add white to it according to how transparent the location was
+        img = img[..., :3] * img[..., 3:4] + (1.0 - img[..., 3, None])
+
+        images.append(img)
+        poses.append(frame["transform_matrix"])
+
+    print(f"Loaded {len(images)} images.")
+    print(f"Loaded {len(poses)} poses.")
+    print(f"Shape of a single image: {images[0].shape}.")
+
+    w, h = images[0].shape[0:2]
+
+    f = w / (2 * np.tan(metadata["camera_angle_x"] / 2))  # focal length
+    c_x, c_y = w / 2, h / 2  # center x, center y
+    intrinsic_matrix = np.array([[f, 0, c_x], [0, f, c_y], [0, 0, 1]])
+
+    print("Intrinsic Matrix:")
+    for row in intrinsic_matrix:
+        print("\t".join(f"{v:.1f}" for v in row))
+
+    images = np.stack(images)  # shape (num_examples, 200, 200, 3)
+    poses = np.stack(poses)  # shape (num_examples, 4, 4)
 
     # Return:
     # images: (N, H, W, 3)
     # poses:  (N, 4, 4)
     # K:      (3, 3)
-    raise NotImplementedError
+    return images, poses, intrinsic_matrix
 
 
 # 2. Ray generation
@@ -49,8 +90,7 @@ def generate_rays(pixels, c2w, K):
 
 
 # 3. Stratified sampling
-def sample_points(rays_o, rays_d, near, far,
-                  num_samples, perturb=True):
+def sample_points(rays_o, rays_d, near, far, num_samples, perturb=True):
 
     # TODO: Divide [near, far] into sampling intervals.
     # TODO: Sample a distance within each interval.
@@ -75,7 +115,6 @@ def positional_encoding(x, num_freqs):
 
 # 5. NeRF MLP
 class NeRF(nn.Module):
-
     def __init__(self, pos_dim=63, dir_dim=27, width=256):
         super().__init__()
 
@@ -117,9 +156,15 @@ def volume_render(rgb, sigma, t_vals, far):
 
 
 # Connect the individual forward pipeline steps
-def render_rays(model, rays_o, rays_d, perturb=True,
-                num_samples=NUM_SAMPLES,
-                l_pos=L_POS, l_dir=L_DIR):
+def render_rays(
+    model,
+    rays_o,
+    rays_d,
+    perturb=True,
+    num_samples=NUM_SAMPLES,
+    l_pos=L_POS,
+    l_dir=L_DIR,
+):
 
     # TODO: Sample points along rays.
     # TODO: Encode positions and viewing directions.
@@ -171,4 +216,5 @@ if __name__ == "__main__":
     # TODO: Initialize NeRF model.
     # TODO: Train model.
     # TODO: Evaluate model.
+    load_blender(scene="lego", split="train")
     pass
