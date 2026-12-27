@@ -19,7 +19,18 @@ LR = 5e-4
 
 
 # 1. Dataset loading
-def load_blender(scene="lego", split="train"):
+def load_blender(scene: str="lego", split: str="train") -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """
+    Load a Blender dataset split.
+    Args:
+        scene: str, name of the scene to load
+        split: str, which split to load ("train", "val", or "test")
+
+    Returns:
+        images: (N, H, W, 3)
+        poses:  (N, 4, 4)
+        K:      (3, 3)
+    """
 
     # __file__ is at project_root/src/this_file.py
     project_root_path = Path(__file__).resolve().parent.parent
@@ -67,18 +78,23 @@ def load_blender(scene="lego", split="train"):
     images = torch.stack(images)  # shape (num_examples, H, W, 3)
     poses = torch.tensor(poses, dtype=torch.float32)  # shape (num_examples, 4, 4)
 
-    # Return:
-    # images: (N, H, W, 3)
-    # poses:  (N, 4, 4)
-    # K:      (3, 3)
     return images, poses, intrinsic_matrix
 
 
 # 2. Ray generation
-def generate_rays(c2w, intrinsic_matrix, H, W):
-    # c2w:              (4, 4), camera-to-world transformation matrix
-    # intrinsic_matrix: (3, 3), camera intrinsic matrix
-    # H, W:             image height and width
+def generate_rays(c2w: torch.Tensor, intrinsic_matrix: torch.Tensor, H: int, W: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Generate rays for all pixels in an image given the camera-to-world transformation matrix and intrinsic matrix
+
+    Args:
+        c2w:              (4, 4), camera-to-world transformation matrix
+        intrinsic_matrix: (3, 3), camera intrinsic matrix
+        H, W:             image height and width
+
+    Returns:
+        rays_origin: (H * W, 3), the origin of each ray
+        rays_direction: (H * W, 3), the direction of each ray
+    """
 
     v, u = torch.meshgrid(
         torch.arange(H, device=c2w.device),
@@ -236,5 +252,4 @@ if __name__ == "__main__":
     images, poses, intrinsic_matrix = load_blender(scene="lego", split="train")
     H, W = images.shape[1:3]
     rays_o, rays_d = generate_rays(poses[0], intrinsic_matrix, H, W)
-    print(f"rays_o: {rays_o.shape} ({rays_o.dtype}), rays_d: {rays_d.shape} ({rays_d.dtype})")
-    print(f"ray direction norms min/max: {rays_d.norm(dim=-1).min():.4f} / {rays_d.norm(dim=-1).max():.4f}")
+    print(rays_d)
