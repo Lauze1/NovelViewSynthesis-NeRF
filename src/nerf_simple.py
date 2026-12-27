@@ -1,10 +1,9 @@
 from pathlib import Path
+import json
 
 import torch
 import torch.nn as nn
 import numpy as np
-import json
-from pathlib import Path
 from PIL import Image
 
 # Configuration
@@ -40,13 +39,13 @@ def load_blender(scene="lego", split="train"):
     for frame in metadata["frames"]:
         # Load image
         img = Image.open(scene_path / (frame["file_path"] + ".png"))
-        # Transform pillow image into numpy array and normalize
-        img = np.array(img.convert("RGBA"), dtype=np.float32) / 255
+        # Transform pillow image into float32 tensor and normalize
+        img = torch.tensor(np.asarray(img.convert("RGBA")), dtype=torch.float32) / 255.0
         # Make the background white:
         # we first multiply the original RGB color based on their opacity
         # this makes more transparent locations darker
         # then, we add white to it according to how transparent the location was
-        img = img[..., :3] * img[..., 3:4] + (1.0 - img[..., 3, None])
+        img = img[..., :3] * img[..., 3:4] + (1.0 - img[..., 3:4])
 
         images.append(img)
         poses.append(frame["transform_matrix"])
@@ -55,18 +54,18 @@ def load_blender(scene="lego", split="train"):
     print(f"Loaded {len(poses)} poses.")
     print(f"Shape of a single image: {images[0].shape}.")
 
-    w, h = images[0].shape[0:2]
+    h, w = images[0].shape[:2]
 
     f = w / (2 * np.tan(metadata["camera_angle_x"] / 2))  # focal length
     c_x, c_y = w / 2, h / 2  # center x, center y
-    intrinsic_matrix = np.array([[f, 0, c_x], [0, f, c_y], [0, 0, 1]])
+    intrinsic_matrix = torch.tensor([[f, 0, c_x], [0, f, c_y], [0, 0, 1]], dtype=torch.float32)
 
     print("Intrinsic Matrix:")
     for row in intrinsic_matrix:
         print("\t".join(f"{v:.1f}" for v in row))
 
-    images = np.stack(images)  # shape (num_examples, 200, 200, 3)
-    poses = np.stack(poses)  # shape (num_examples, 4, 4)
+    images = torch.stack(images)  # shape (num_examples, H, W, 3)
+    poses = torch.tensor(poses, dtype=torch.float32)  # shape (num_examples, 4, 4)
 
     # Return:
     # images: (N, H, W, 3)
@@ -76,17 +75,30 @@ def load_blender(scene="lego", split="train"):
 
 
 # 2. Ray generation
-def generate_rays(pixels, c2w, K):
-    # pixels: (B, 2), containing (u, v) pixel coordinates
-    # c2w:    (4, 4)
-    # K:      (3, 3)
+def generate_rays(c2w, intrinsic_matrix, H, W):
+    # c2w:              (4, 4), camera-to-world transformation matrix
+    # intrinsic_matrix: (3, 3), camera intrinsic matrix
+    # H, W:             image height and width
 
-    # TODO: Convert pixel coordinates to camera directions.
-    # TODO: Transform directions into world coordinates.
-    # TODO: Normalize directions and extract camera origin.
+    v, u = torch.meshgrid(
+        torch.arange(H, device=c2w.device),
+        torch.arange(W, device=c2w.device),
+        indexing="ij",
+    )
+    u = u.reshape(-1)
+    v = v.reshape(-1)
 
-    # Return rays_o, rays_d: both (B, 3)
-    raise NotImplementedError
+    # Convert pixel coordinates to OpenGL-style camera coordinates (z = -1).
+    x = (u + 0.5 - intrinsic_matrix[0, 2]) / intrinsic_matrix[0, 0]
+    y = -(v + 0.5 - intrinsic_matrix[1, 2]) / intrinsic_matrix[1, 1]
+    directions_cam = torch.stack((x, y, -torch.ones_like(x)), dim=-1)
+
+    # Apply the rotation with matrix multiplication
+    directions = directions_cam @ c2w[:3, :3].T
+    directions = nn.functional.normalize(directions, dim=-1)
+
+    rays_origin = c2w[:3, 3].expand(directions.shape[0], -1)
+    return rays_origin, directions
 
 
 # 3. Stratified sampling
@@ -115,6 +127,7 @@ def positional_encoding(x, num_freqs):
 
 # 5. NeRF MLP
 class NeRF(nn.Module):
+
     def __init__(self, pos_dim=63, dir_dim=27, width=256):
         super().__init__()
 
@@ -212,9 +225,16 @@ def evaluate(model, images, poses, K):
 
 
 if __name__ == "__main__":
+    # simple test call of generate_rays function
+    # output = generate_rays(torch.tensor([[100, 100], [101, 101], [200, 200]]), torch.eye(4), torch.tensor([[500, 0, 250], [0, 500, 250], [0, 0, 1]]))
+    # print(output)
+
     # TODO: Load dataset splits.
     # TODO: Initialize NeRF model.
     # TODO: Train model.
     # TODO: Evaluate model.
-    load_blender(scene="lego", split="train")
-    pass
+    images, poses, intrinsic_matrix = load_blender(scene="lego", split="train")
+    H, W = images.shape[1:3]
+    rays_o, rays_d = generate_rays(poses[0], intrinsic_matrix, H, W)
+    print(f"rays_o: {rays_o.shape} ({rays_o.dtype}), rays_d: {rays_d.shape} ({rays_d.dtype})")
+    print(f"ray direction norms min/max: {rays_d.norm(dim=-1).min():.4f} / {rays_d.norm(dim=-1).max():.4f}")
