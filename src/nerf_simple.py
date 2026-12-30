@@ -119,15 +119,43 @@ def generate_rays(c2w: torch.Tensor, intrinsic_matrix: torch.Tensor, H: int, W: 
 
 # 3. Stratified sampling
 def sample_points(rays_o, rays_d, near, far, num_samples, perturb=True):
+    """
+    Sample points along given rays using stratified sampling (see NeRF paper, Section 4 Eq. 2)
 
-    # TODO: Divide [near, far] into sampling intervals.
-    # TODO: Sample a distance within each interval.
-    # TODO: Calculate corresponding 3D points.
+    Args:
+        rays_o:         (num_rays, 3), ray origins
+        rays_d:         (num_rays, 3), ray directions
+        near, far:      float, bounds along the ray
+        num_samples:    int, number of samples per ray
+        perturb:        bool, whether to sample randomly in each bin (should be True during training, False when testing)
 
-    # Return:
-    # points: (B, S, 3)
-    # t_vals: (B, S)
-    raise NotImplementedError
+    Returns:
+        points: (num_rays, num_samples, 3)
+        t_vals: (num_rays, num_samples)
+    """
+
+    num_rays = rays_o.shape[0]
+    S = num_samples
+    device = rays_o.device  # same device as rays_o from generate_rays()
+
+    # divide [near, far] into S equally sized bins/intervals
+    bin_edges = torch.linspace(near, far, S+1, device=device)  # [near, e_1, e_2, ... , e_{S-1}, far]
+    lower = bin_edges[:-1]  # [near, e_1, e_2, ... , e_{S-1}]
+    upper = bin_edges[1:]   # [e_1, e_2, ... , e_{S-1}, far]
+
+    if perturb:
+        # randomly sample one t per ray per bin
+        # (S,) * (num_rays, S) -> (num_rays, S)
+        t_vals = lower + (upper - lower) * torch.rand(num_rays, S, device=device)
+    else:
+        # take the middle of the interval, deterministic
+        # (S,) -> (num_rays, S)
+        t_vals = ((lower + upper) / 2).expand(num_rays, S)
+
+    # p(t) = o + t * d -> (num_rays, S, 3)
+    # o: (num_rays, 1, 3), d: (num_rays, 1, 3), t: (num_rays, S, 1)
+    points = rays_o[:, None, :] + rays_d[:, None, :] * t_vals[..., None]
+    return points, t_vals
 
 
 # 4. Positional encoding
@@ -253,3 +281,7 @@ if __name__ == "__main__":
     H, W = images.shape[1:3]
     rays_o, rays_d = generate_rays(poses[0], intrinsic_matrix, H, W)
     print(rays_d)
+
+    points, t_vals = sample_points(rays_o[:4], rays_d[:4], NEAR, FAR, NUM_SAMPLES)
+    # print(t_vals[0])
+    # print(points[0])
